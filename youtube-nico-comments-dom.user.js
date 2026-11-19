@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         YouTube Live ニコニコ風コメント (DOM版)
 // @namespace    masa.youtube.nico-comments-dom
-// @version      1.0.3
+// @version      1.0.6
 // @description  YouTubeライブのチャットをニコニコ動画風に動画上へ流します。DOM要素+Web Animations APIでコンポジタスレッドに移動を任せ、ページが重くても滑らかに流れる設計です。
 // @author       masa
-// @match        https://www.youtube.com/watch*
+// @match        https://www.youtube.com/*
 // @grant        GM_setValue
 // @grant        GM_getValue
 // @grant        GM_registerMenuCommand
@@ -44,6 +44,17 @@
  *  間引きで全体を守る。
  *
  *  注意: Canvas 版と同時に入れると二重に流れるので、使うのはどちらか片方だけにすること。
+ *
+ * ============================================================
+ *  @match がサイト全体 (youtube.com/*) なのは SPA 対策
+ * ============================================================
+ *  スクリプトが注入されるかどうかは「文書を読み込んだ瞬間の URL」で決まる。
+ *  YouTube は SPA なので、トップページを開いてから配信へ画面遷移しても
+ *  スクリプトは再注入されず、リロードしないと有効にならなかった。
+ *  そのため全体に注入しておき、プレイヤーとチャットの出現は定期チェック
+ *  (約1.5秒間隔) 側で拾う。定期チェックは watch ページに居る間だけ回し、
+ *  それ以外のページでは SPA 遷移の検知 (yt-navigate-finish 等) で
+ *  開始/停止を切り替えるので、タイマー自体が止まっている。
  */
 
 (function () {
@@ -1255,13 +1266,78 @@
         sweepStaleCommentRecords();
     }
 
-    // SPA 遷移 (別動画への移動) では表示中コメントと監視状態をリセットする
+    // 定期チェックのタイマーID (watch ページに居る間だけ動かす。null は停止中)
+    let maintenanceIntervalId = null;
+
+    /**
+     * 現在 watch ページ (動画ページ) に居るかどうか。
+     * @returns {boolean} watch ページなら true
+     */
+    function isCurrentlyWatchPage() {
+        return window.location.pathname === '/watch';
+    }
+
+    /** watch ページを離れたときの後片付け (監視を外し、表示中コメントを消す)。 */
+    function teardownWatchPageFeatures() {
+        if (chatMutationObserver) {
+            chatMutationObserver.disconnect();
+            chatMutationObserver = null;
+        }
+        observedChatDocument = null;
+        observedItemsContainerElement = null;
+        clearAllActiveComments();
+        if (playerResizeObserver) {
+            playerResizeObserver.disconnect();
+        }
+        // オーバーレイの箱はプレイヤー要素ごと YouTube 側に破棄されるので、参照だけ手放す
+        overlayContainerElement = null;
+        attachedPlayerElement = null;
+    }
+
+    /**
+     * 現在のページに応じて定期チェックを開始/停止する。
+     * SPA 遷移の検知 (下記の yt-navigate-finish など) から呼ばれる。
+     * watch ページではチャット iframe の遅延読み込みや差し替えに追随するため
+     * 定期チェックを回し続け、それ以外のページでは完全に止める。
+     */
+    function updateMaintenanceStateForCurrentPage() {
+        if (isCurrentlyWatchPage()) {
+            runPeriodicMaintenance();
+            if (maintenanceIntervalId === null) {
+                maintenanceIntervalId = window.setInterval(runPeriodicMaintenance, 1500);
+            }
+        } else {
+            if (maintenanceIntervalId !== null) {
+                window.clearInterval(maintenanceIntervalId);
+                maintenanceIntervalId = null;
+            }
+            teardownWatchPageFeatures();
+        }
+    }
+
+    // SPA 遷移の検知その1: YouTube 自身が発する遷移完了イベント。
+    // 状態をリセットしてから、遷移先に応じて定期チェックを開始/停止する
     document.addEventListener('yt-navigate-finish', () => {
         clearAllActiveComments();
         observedChatDocument = null;
         observedItemsContainerElement = null;
-        runPeriodicMaintenance();
+        updateMaintenanceStateForCurrentPage();
     });
+
+    // SPA 遷移の検知その2 (保険): 履歴の前後移動でも切り替える
+    window.addEventListener('popstate', () => {
+        updateMaintenanceStateForCurrentPage();
+    });
+
+    // SPA 遷移の検知その3 (保険): ページタイトルは遷移のたびに変わるので、
+    // その変化でも再判定する。yt-navigate-finish の仕様が将来変わっても
+    // タイトル監視が残っていれば追随できる
+    if (document.head) {
+        const titleChangeObserver = new MutationObserver(() => {
+            updateMaintenanceStateForCurrentPage();
+        });
+        titleChangeObserver.observe(document.head, { childList: true, subtree: true, characterData: true });
+    }
 
     // キーボードショートカット: Alt+Shift+N で設定、Alt+Shift+O で表示切替
     document.addEventListener('keydown', (keyboardEvent) => {
@@ -1281,6 +1357,17 @@
         GM_registerMenuCommand('コメント表示のON/OFFを切り替える', () => toggleCommentsEnabled());
     }
 
-    runPeriodicMaintenance();
-    window.setInterval(runPeriodicMaintenance, 1500);
+    // 拡張機能版: ツールバーのアイコンがクリックされると background から
+    // メッセージが届くので、それで設定パネルを開閉する。
+    // Tampermonkey 環境には chrome.runtime が無いため、この登録は丸ごと素通りする
+    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
+        chrome.runtime.onMessage.addListener((message) => {
+            if (message && message.type === 'nico-dom:toggle-settings') {
+                toggleSettingsPanel();
+            }
+        });
+    }
+
+    // 起動時点のページに応じて開始する (watch 以外で開かれたら何も回さない)
+    updateMaintenanceStateForCurrentPage();
 })();

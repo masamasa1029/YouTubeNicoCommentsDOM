@@ -109,13 +109,14 @@ const documentStub = {
 };
 
 const intervalCallbacks = [];
+const clearedIntervalIds = [];
 const mutationObservers = [];
 const resizeObservers = [];
 
 class FakeMutationObserver {
-    constructor(callback) { this.callback = callback; mutationObservers.push(this); }
+    constructor(callback) { this.callback = callback; this.disconnected = false; mutationObservers.push(this); }
     observe(target) { this.target = target; }
-    disconnect() {}
+    disconnect() { this.disconnected = true; }
 }
 
 const sandbox = {
@@ -130,13 +131,13 @@ const sandbox = {
     GM_setValue: () => {},
     GM_registerMenuCommand: () => {},
     setInterval: (cb) => { intervalCallbacks.push(cb); return intervalCallbacks.length; },
-    clearInterval: () => {},
+    clearInterval: (id) => { clearedIntervalIds.push(id); },
     setTimeout: () => 0,
     clearTimeout: () => {},
     requestAnimationFrame: (cb) => { cb(0); return 1; },
     devicePixelRatio: 1,
     addEventListener: () => {},
-    location: { href: 'https://www.youtube.com/watch?v=test' },
+    location: { href: 'https://www.youtube.com/watch?v=test', pathname: '/watch' },
 };
 sandbox.window = sandbox;
 sandbox.globalThis = sandbox;
@@ -259,4 +260,19 @@ const endTransform = resizedComment.lastAnimation.keyframes[1].transform;
 console.log(`高さ2160でのアニメーション終端: ${endTransform} (フォント36px固定なら -116px)`);
 if (!endTransform.includes('-116px')) throw new Error('フォントサイズが表示サイズに連動してしまっている');
 
-console.log('FLOW TEST OK: 取り込み→DOM生成→WAAPI登録→終了除去→間引き→設定パネルの値表示→フォント固定まで正常');
+// SPA遷移での開始/停止: watch を離れたら定期チェックが止まり、戻ったら再開すること
+sandbox.location.pathname = '/';
+for (const handler of documentEventHandlers['yt-navigate-finish'] || []) handler();
+if (!clearedIntervalIds.includes(1)) throw new Error('watch を離れても定期チェック (interval id=1) が止まっていない');
+if (!chatObserver.disconnected) throw new Error('watch を離れてもチャット監視が外れていない');
+if (overlayContainer.children.length !== 0) throw new Error('watch を離れてもコメントが消えていない');
+console.log('watch離脱での停止: OK (タイマー停止・監視解除・コメント消去)');
+
+const overlayCountBeforeReturn = playerElement.children.filter((c) => c.id === 'nico-dom-comment-overlay').length;
+sandbox.location.pathname = '/watch';
+for (const handler of documentEventHandlers['yt-navigate-finish'] || []) handler();
+const overlayCountAfterReturn = playerElement.children.filter((c) => c.id === 'nico-dom-comment-overlay').length;
+if (overlayCountAfterReturn !== overlayCountBeforeReturn + 1) throw new Error('watch に戻ってもオーバーレイが再接続されていない');
+console.log('watch復帰での再開: OK');
+
+console.log('FLOW TEST OK: 取り込み→DOM生成→WAAPI登録→終了除去→間引き→設定パネルの値表示→フォント固定→SPA開始/停止まで正常');
