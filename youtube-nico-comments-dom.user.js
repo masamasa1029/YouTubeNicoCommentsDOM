@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Live ニコニコ風コメント (DOM版)
 // @namespace    masa.youtube.nico-comments-dom
-// @version      1.0.6
+// @version      1.0.7
 // @description  YouTubeライブのチャットをニコニコ動画風に動画上へ流します。DOM要素+Web Animations APIでコンポジタスレッドに移動を任せ、ページが重くても滑らかに流れる設計です。
 // @author       masa
 // @match        https://www.youtube.com/*
@@ -40,8 +40,8 @@
  *  (Chrome 拡張「Flow Chat for YouTube Live」が同じ方式で滑らかなのを確認して採用)
  *
  *  代償として、同時表示数が多いと要素とレイヤーが増えて別の重さが出る。
- *  そこで上限管理とレーン管理 (置き場が無ければ捨てる) は Canvas 版から引き継ぎ、
- *  間引きで全体を守る。
+ *  そこで上限管理とレーン管理は Canvas 版から引き継ぎ、
+ *  間引きで全体を守る (レーンが埋まったときは、設定で「重ねて流す」も選べる)。
  *
  *  注意: Canvas 版と同時に入れると二重に流れるので、使うのはどちらか片方だけにすること。
  *
@@ -103,6 +103,7 @@
         opacity: 0.9,               // 透過度 (0.1〜1.0、1で不透明)
         flowDurationSeconds: 5.0,   // 画面を横切るのにかかる秒数 (小さいほど速い)
         maxCommentsOnScreen: 60,    // 同時に表示するコメントの上限
+        overflowMode: 'drop',       // レーンが埋まっているとき ('drop' = 捨てる / 'overlap' = 重ねて流す)
         displayAreaRatio: 0.94,     // コメントを流す縦の範囲 (画面高さに対する割合)。下端は再生操作バーに被らない程度だけ空ける
         shouldShowOutline: true,    // 文字の縁取り (text-shadow で表現)
         shouldShowAuthorName: false,// 投稿者名を先頭に付けるか
@@ -155,6 +156,7 @@
             opacity: clampNumberSetting(sourceSettings.opacity, 0.1, 1.0, DEFAULT_SETTINGS.opacity),
             flowDurationSeconds: clampNumberSetting(sourceSettings.flowDurationSeconds, 2, 15, DEFAULT_SETTINGS.flowDurationSeconds),
             maxCommentsOnScreen: Math.round(clampNumberSetting(sourceSettings.maxCommentsOnScreen, 5, 200, DEFAULT_SETTINGS.maxCommentsOnScreen)),
+            overflowMode: sourceSettings.overflowMode === 'overlap' ? 'overlap' : 'drop',
             displayAreaRatio: clampNumberSetting(sourceSettings.displayAreaRatio, 0.3, 1.0, DEFAULT_SETTINGS.displayAreaRatio),
             shouldShowOutline: sourceSettings.shouldShowOutline !== false,
             shouldShowAuthorName: sourceSettings.shouldShowAuthorName === true,
@@ -517,6 +519,31 @@
     }
 
     /**
+     * 「重ねて流す」用のレーン選び。直前コメントの尻尾が一番左にある
+     * (= 一番流れ進んでいる) レーンを返す。直前コメントが無いレーンは
+     * 最優先で返す。レーン自体が1つも無ければ -1。
+     * @param {number} currentTimeMillis - 現在時刻
+     * @returns {number} レーン番号 (無ければ -1)
+     */
+    function chooseOverlapLaneIndex(currentTimeMillis) {
+        let chosenLaneIndex = -1;
+        let smallestTailPositionX = Infinity;
+        for (let laneIndex = 0; laneIndex < laneStates.length; laneIndex++) {
+            const previousRecord = laneStates[laneIndex].lastSpawnedRecord;
+            if (!previousRecord) {
+                return laneIndex;
+            }
+            const previousElapsedMillis = currentTimeMillis - previousRecord.startTimeMillis;
+            const previousTailPositionX = viewportWidthPixels - previousElapsedMillis * previousRecord.speedPixelsPerMillis + previousRecord.textWidthPixels;
+            if (previousTailPositionX < smallestTailPositionX) {
+                smallestTailPositionX = previousTailPositionX;
+                chosenLaneIndex = laneIndex;
+            }
+        }
+        return chosenLaneIndex;
+    }
+
+    /**
      * コメント要素の中身 (テキスト片と絵文字画像) を組み立てる。
      * @param {Array<object>} messageParts - テキスト片と絵文字の列
      * @returns {DocumentFragment} 要素へ入れる中身
@@ -566,7 +593,9 @@
     }
 
     /**
-     * コメントを画面に出現させる。置き場が無ければ捨てる (負荷シェディング)。
+     * コメントを画面に出現させる。置き場が無いときは設定 overflowMode に
+     * 従う ('drop' = 捨てる (負荷シェディング) / 'overlap' = 一番流れ進んだ
+     * レーンへ重ねて出す)。最大表示数の上限はどちらの場合も守る。
      * @param {Array<object>} messageParts - テキスト片と絵文字の列
      * @param {string} fillColorValue - 文字色
      * @param {boolean} isPaidComment - 有料コメントかどうか
@@ -593,6 +622,9 @@
                 chosenLaneIndex = candidateLaneIndex;
                 break;
             }
+        }
+        if (chosenLaneIndex === -1 && currentSettings.overflowMode === 'overlap') {
+            chosenLaneIndex = chooseOverlapLaneIndex(currentTimeMillis);
         }
         if (chosenLaneIndex === -1) {
             droppedCommentCount++;
@@ -1061,6 +1093,29 @@
         return inputElement;
     }
 
+    /**
+     * 選択肢入力を作る。
+     * @param {Array<object>} options - 選択肢の列 ({ value, label })
+     * @param {string} currentValue - 現在の値
+     * @param {function} onChangeValue - 値が変わったときのコールバック
+     * @returns {HTMLSelectElement} 選択要素
+     */
+    function createSelectInput(options, currentValue, onChangeValue) {
+        const inputElement = document.createElement('select');
+        for (const option of options) {
+            const optionElement = document.createElement('option');
+            optionElement.value = option.value;
+            optionElement.textContent = option.label;
+            inputElement.appendChild(optionElement);
+        }
+        inputElement.value = currentValue;
+        inputElement.style.width = '150px';
+        inputElement.addEventListener('change', () => {
+            onChangeValue(inputElement.value);
+        });
+        return inputElement;
+    }
+
     /** チェックボックス入力を作る。 */
     function createCheckboxInput(currentValue, onChangeValue) {
         const inputElement = document.createElement('input');
@@ -1153,6 +1208,14 @@
                 currentSettings.maxCommentsOnScreen = value;
                 saveSettings();
             }, (value) => `${value}件`)));
+        settingsPanelElement.appendChild(createSettingsRow('レーンが埋まっているとき',
+            createSelectInput([
+                { value: 'drop', label: '捨てる' },
+                { value: 'overlap', label: '重ねて流す' },
+            ], currentSettings.overflowMode, (value) => {
+                currentSettings.overflowMode = value === 'overlap' ? 'overlap' : 'drop';
+                saveSettings();
+            })));
         settingsPanelElement.appendChild(createSettingsRow('表示エリア (縦の割合)',
             createRangeInput(0.3, 1, 0.02, currentSettings.displayAreaRatio, (value) => {
                 currentSettings.displayAreaRatio = value;
