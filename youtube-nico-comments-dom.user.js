@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Live ニコニコ風コメント (DOM版)
 // @namespace    masa.youtube.nico-comments-dom
-// @version      1.0.7
+// @version      1.0.8
 // @description  YouTubeライブのチャットをニコニコ動画風に動画上へ流します。DOM要素+Web Animations APIでコンポジタスレッドに移動を任せ、ページが重くても滑らかに流れる設計です。
 // @author       masa
 // @match        https://www.youtube.com/*
@@ -103,7 +103,7 @@
         opacity: 0.9,               // 透過度 (0.1〜1.0、1で不透明)
         flowDurationSeconds: 5.0,   // 画面を横切るのにかかる秒数 (小さいほど速い)
         maxCommentsOnScreen: 60,    // 同時に表示するコメントの上限
-        overflowMode: 'drop',       // レーンが埋まっているとき ('drop' = 捨てる / 'overlap' = 重ねて流す)
+        overflowMode: 'drop',       // レーンが埋まっているとき ('drop' = 捨てる / 'overlap' = 重ねて流す / 'wait' = 空くまで待つ)
         displayAreaRatio: 0.94,     // コメントを流す縦の範囲 (画面高さに対する割合)。下端は再生操作バーに被らない程度だけ空ける
         shouldShowOutline: true,    // 文字の縁取り (text-shadow で表現)
         shouldShowAuthorName: false,// 投稿者名を先頭に付けるか
@@ -156,7 +156,8 @@
             opacity: clampNumberSetting(sourceSettings.opacity, 0.1, 1.0, DEFAULT_SETTINGS.opacity),
             flowDurationSeconds: clampNumberSetting(sourceSettings.flowDurationSeconds, 2, 15, DEFAULT_SETTINGS.flowDurationSeconds),
             maxCommentsOnScreen: Math.round(clampNumberSetting(sourceSettings.maxCommentsOnScreen, 5, 200, DEFAULT_SETTINGS.maxCommentsOnScreen)),
-            overflowMode: sourceSettings.overflowMode === 'overlap' ? 'overlap' : 'drop',
+            overflowMode: (sourceSettings.overflowMode === 'overlap' || sourceSettings.overflowMode === 'wait')
+                ? sourceSettings.overflowMode : 'drop',
             displayAreaRatio: clampNumberSetting(sourceSettings.displayAreaRatio, 0.3, 1.0, DEFAULT_SETTINGS.displayAreaRatio),
             shouldShowOutline: sourceSettings.shouldShowOutline !== false,
             shouldShowAuthorName: sourceSettings.shouldShowAuthorName === true,
@@ -260,6 +261,12 @@
 
     // 混雑で表示しきれず捨てたコメントの累計 (設定パネルの統計表示用)
     let droppedCommentCount = 0;
+
+    // 「空くまで待つ」(overflowMode = 'wait') の待ち行列。
+    // 要素は { messageParts, fillColorValue, isPaidComment }。
+    const pendingSpawnQueue = [];
+    // 待ち行列の上限。超えた分は古いものから捨てる。
+    const PENDING_SPAWN_LIMIT = 80;
 
     /**
      * フォント指定文字列を作る (幅測定用と DOM 要素の font 指定で共用)。
@@ -595,7 +602,8 @@
     /**
      * コメントを画面に出現させる。置き場が無いときは設定 overflowMode に
      * 従う ('drop' = 捨てる (負荷シェディング) / 'overlap' = 一番流れ進んだ
-     * レーンへ重ねて出す)。最大表示数の上限はどちらの場合も守る。
+     * レーンへ重ねて出す / 'wait' = 待ち行列に入れて空いたら出す)。
+     * 最大表示数の上限はどの場合も守る。
      * @param {Array<object>} messageParts - テキスト片と絵文字の列
      * @param {string} fillColorValue - 文字色
      * @param {boolean} isPaidComment - 有料コメントかどうか
@@ -604,9 +612,33 @@
         if (!currentSettings.isEnabled || !overlayContainerElement) {
             return;
         }
-        if (activeCommentRecords.length >= currentSettings.maxCommentsOnScreen || laneStates.length === 0) {
-            droppedCommentCount++;
+        if (attemptSpawnComment(messageParts, fillColorValue, isPaidComment)) {
             return;
+        }
+        if (currentSettings.overflowMode === 'wait') {
+            // 「空くまで待つ」: 待ち行列へ入れ、コメントが消えるたびと
+            // 定期チェックのたびに出せるか再試行する (drainPendingSpawnQueue)。
+            // 上限を超えた分は古いものから捨てて、捨てた件数に数える。
+            pendingSpawnQueue.push({ messageParts, fillColorValue, isPaidComment });
+            if (pendingSpawnQueue.length > PENDING_SPAWN_LIMIT) {
+                pendingSpawnQueue.shift();
+                droppedCommentCount++;
+            }
+            return;
+        }
+        droppedCommentCount++;
+    }
+
+    /**
+     * コメントの出現を実際に試みる。出せたら true、置き場が無ければ false。
+     * @param {Array<object>} messageParts - テキスト片と絵文字の列
+     * @param {string} fillColorValue - 文字色
+     * @param {boolean} isPaidComment - 有料コメントかどうか
+     * @returns {boolean} 出せたかどうか
+     */
+    function attemptSpawnComment(messageParts, fillColorValue, isPaidComment) {
+        if (activeCommentRecords.length >= currentSettings.maxCommentsOnScreen || laneStates.length === 0) {
+            return false;
         }
         const textWidthPixels = measureMessagePartsWidth(messageParts);
         const durationMillis = currentSettings.flowDurationSeconds * 1000;
@@ -627,8 +659,7 @@
             chosenLaneIndex = chooseOverlapLaneIndex(currentTimeMillis);
         }
         if (chosenLaneIndex === -1) {
-            droppedCommentCount++;
-            return;
+            return false;
         }
 
         const commentElement = document.createElement('div');
@@ -676,6 +707,7 @@
         activeCommentRecords.push(record);
         laneStates[chosenLaneIndex].lastSpawnedRecord = record;
         startFlowAnimation(record, viewportWidthPixels, durationMillis);
+        return true;
     }
 
     /**
@@ -697,6 +729,26 @@
         if (laneState && laneState.lastSpawnedRecord === record) {
             laneState.lastSpawnedRecord = null;
         }
+        // 空きができたので、待ち行列の先頭から出せる分を出す。
+        drainPendingSpawnQueue();
+    }
+
+    /**
+     * 「空くまで待つ」の待ち行列から、出せるようになったコメントを
+     * 先頭から順に出す。先頭が出せなければ後ろも待たせる (順番を保つ)。
+     */
+    function drainPendingSpawnQueue() {
+        if (!currentSettings.isEnabled || !overlayContainerElement) {
+            pendingSpawnQueue.length = 0;
+            return;
+        }
+        while (pendingSpawnQueue.length > 0) {
+            const nextSpawn = pendingSpawnQueue[0];
+            if (!attemptSpawnComment(nextSpawn.messageParts, nextSpawn.fillColorValue, nextSpawn.isPaidComment)) {
+                break;
+            }
+            pendingSpawnQueue.shift();
+        }
     }
 
     /** 表示中のコメントをすべて消去する。 */
@@ -709,6 +761,7 @@
             record.element.remove();
         }
         activeCommentRecords.length = 0;
+        pendingSpawnQueue.length = 0;
         for (const laneState of laneStates) {
             laneState.lastSpawnedRecord = null;
         }
@@ -1212,8 +1265,9 @@
             createSelectInput([
                 { value: 'drop', label: '捨てる' },
                 { value: 'overlap', label: '重ねて流す' },
+                { value: 'wait', label: '空くまで待つ' },
             ], currentSettings.overflowMode, (value) => {
-                currentSettings.overflowMode = value === 'overlap' ? 'overlap' : 'drop';
+                currentSettings.overflowMode = (value === 'overlap' || value === 'wait') ? value : 'drop';
                 saveSettings();
             })));
         settingsPanelElement.appendChild(createSettingsRow('表示エリア (縦の割合)',
@@ -1327,6 +1381,9 @@
         }
         tryAttachChatObserver();
         sweepStaleCommentRecords();
+        // 安全網: リサイズでレーンが増えた場合など、コメントの消去を
+        // 伴わずに空きができたケースでも待ち行列を進める。
+        drainPendingSpawnQueue();
     }
 
     // 定期チェックのタイマーID (watch ページに居る間だけ動かす。null は停止中)
