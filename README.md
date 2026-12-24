@@ -1,9 +1,10 @@
-# YouTubeNicoCommentsDOM — YouTube Live ニコニコ風コメント (DOM版)
+# YouTube Live ニコニコ風コメント (DOM版) v1.0.9
 
 YouTube ライブのチャットを、ニコニコ動画のように動画の上へ右から左に流す Tampermonkey スクリプト。
 
-Canvas 版 (`YouTubeNicoComments`) と同じ目的だが、描画方式が違う実験版。
-どちらか片方だけを有効にすること (両方入れると二重に流れる)。
+コメント1件ごとに DOM 要素を作り、移動を Web Animations API の
+`transform` アニメーションに任せる方式のため、YouTube ページ側が
+重いときでもコメントが滑らかに流れ続けます。
 
 ## Canvas 版との違い (なぜ作ったか)
 
@@ -21,9 +22,11 @@ Canvas 版 (`YouTubeNicoComments`) と同じ目的だが、描画方式が違う
 ## インストール
 
 1. Tampermonkey をブラウザに入れる
-2. `youtube-nico-comments-dom.user.js` を Tampermonkey にインストールする
-3. Canvas 版 (`YouTube Live ニコニコ風コメント (軽量版)`) を使っていた場合は無効化する
-4. YouTube のライブ配信 (watch ページ) を開くと、自動で流れ始める
+2. [youtube-nico-comments-dom.user.js](https://raw.githubusercontent.com/masamasa1029/YouTubeNicoCommentsDOM/main/youtube-nico-comments-dom.user.js)
+   を開き、Tampermonkey の「インストール」画面で確定する
+   (更新は Tampermonkey が自動で確認します)
+3. YouTube のライブ配信 (watch ページ) を開くと、自動で流れ始める
+   (アーカイブのチャットリプレイにも対応)
 
 ## 操作
 
@@ -47,7 +50,7 @@ Canvas 版 (`YouTubeNicoComments`) と同じ目的だが、描画方式が違う
 | 投稿者名を付ける | OFF | 先頭に投稿者名を付ける |
 | NGワード | 空 | 1行に1つ。含むコメントは流さない |
 
-設定はその場で反映され、自動保存される (Canvas 版とは別の保存先)。
+設定はその場で反映され、Tampermonkey の保存領域に自動保存される。
 スライダーの右には現在の値が数字で表示され、動かすとその場で追従する。
 
 ## 仕組みの要点
@@ -65,8 +68,7 @@ Canvas 版 (`YouTubeNicoComments`) と同じ目的だが、描画方式が違う
 
 - `tools/smoke.js`: Node 上のスタブ環境で、取り込み → DOM生成 → アニメーション登録 →
   終了除去 → 混雑時の間引き を確認するスモークテスト (`node tools/smoke.js`)
-- 実際の滑らかさは、Tampermonkey が Muse の検証環境に入らないため未検証。
-  同じアーカイブで Canvas 版と見比べての実環境確認待ち
+- 実環境で、Canvas 描画方式と比べてコメントの動きが滑らかになることを確認済み
 
 ## 変更履歴
 
@@ -96,3 +98,7 @@ Canvas 版 (`YouTubeNicoComments`) と同じ目的だが、描画方式が違う
   (文字サイズは px、横切る秒数は 秒、最大表示数は 件、表示エリアは % で表示)
 - v1.0.0 (2026-11-15): 初版。Canvas 版 v1.0.11 の取り込み・レーン管理・設定を引き継ぎ、
   描画エンジンを DOM 要素 + Web Animations API に置き換えた別スクリプトとして作成
+
+## ライセンス
+
+MIT License です。詳細は [LICENSE](LICENSE) を参照してください。

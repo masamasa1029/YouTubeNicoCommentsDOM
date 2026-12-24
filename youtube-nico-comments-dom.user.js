@@ -3,12 +3,15 @@
 // @namespace    masa.youtube.nico-comments-dom
 // @version      1.0.9
 // @description  YouTubeライブのチャットをニコニコ動画風に動画上へ流します。DOM要素+Web Animations APIでコンポジタスレッドに移動を任せ、ページが重くても滑らかに流れる設計です。
-// @author       masa
+// @author       masamasa1029
 // @match        https://www.youtube.com/*
 // @grant        GM_setValue
 // @grant        GM_getValue
 // @grant        GM_registerMenuCommand
 // @run-at       document-idle
+// @license      MIT
+// @updateURL    https://raw.githubusercontent.com/masamasa1029/YouTubeNicoCommentsDOM/main/youtube-nico-comments-dom.user.js
+// @downloadURL  https://raw.githubusercontent.com/masamasa1029/YouTubeNicoCommentsDOM/main/youtube-nico-comments-dom.user.js
 // @noframes
 // ==/UserScript==
 
