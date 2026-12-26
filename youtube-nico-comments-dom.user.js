@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Live ニコニコ風コメント (DOM版)
 // @namespace    masa.youtube.nico-comments-dom
-// @version      1.0.10
+// @version      1.0.11
 // @description  YouTubeライブのチャットをニコニコ動画風に動画上へ流します。DOM要素+Web Animations APIでコンポジタスレッドに移動を任せ、ページが重くても滑らかに流れる設計です。
 // @author       masamasa1029
 // @match        https://www.youtube.com/*
@@ -106,6 +106,7 @@
         opacity: 0.9,               // 透過度 (0.1〜1.0、1で不透明)
         flowDurationSeconds: 5.0,   // 画面を横切るのにかかる秒数 (小さいほど速い)
         maxCommentsOnScreen: 60,    // 同時に表示するコメントの上限
+        laneMode: 'spread',         // レーン配置モード ('spread' = 均等にばらける / 'sequential' = 上から順番 / 'top' = 上から優先)
         overflowMode: 'drop',       // レーンが埋まっているとき ('drop' = 捨てる / 'overlap' = 重ねて流す / 'wait' = 空くまで待つ)
         overflowGraceSeconds: 2,    // 'drop' / 'overlap' で、処分する前に空きを待つ猶予 (秒)
         displayAreaRatio: 0.94,     // コメントを流す縦の範囲 (画面高さに対する割合)。下端は再生操作バーに被らない程度だけ空ける
@@ -160,6 +161,8 @@
             opacity: clampNumberSetting(sourceSettings.opacity, 0.1, 1.0, DEFAULT_SETTINGS.opacity),
             flowDurationSeconds: clampNumberSetting(sourceSettings.flowDurationSeconds, 2, 15, DEFAULT_SETTINGS.flowDurationSeconds),
             maxCommentsOnScreen: Math.round(clampNumberSetting(sourceSettings.maxCommentsOnScreen, 5, 200, DEFAULT_SETTINGS.maxCommentsOnScreen)),
+            laneMode: (sourceSettings.laneMode === 'sequential' || sourceSettings.laneMode === 'top')
+                ? sourceSettings.laneMode : 'spread',
             overflowMode: (sourceSettings.overflowMode === 'overlap' || sourceSettings.overflowMode === 'wait')
                 ? sourceSettings.overflowMode : 'drop',
             overflowGraceSeconds: clampNumberSetting(sourceSettings.overflowGraceSeconds, 0, 5, DEFAULT_SETTINGS.overflowGraceSeconds),
@@ -258,6 +261,9 @@
 
     // レーンの状態一覧。各レーンは「直前に流したコメントの記録」だけを覚える
     let laneStates = [];
+
+    // 'sequential' (上から順番) で次に試すレーン
+    let sequentialNextLaneIndex = 0;
 
     // 表示中のコメント記録の一覧
     // 記録: { element, animation, laneIndex, startTimeMillis, durationMillis,
@@ -572,6 +578,32 @@
     }
 
     /**
+     * 設定のレーン配置モードに従って通常配置のレーンを選ぶ。
+     * - 'spread': 最も空いているレーン (chooseSpreadLaneIndex)
+     * - 'sequential': 前回置いたレーンの一つ下から順に探し、
+     *   一番下の次は一番上へ戻る。置けないレーンは飛ばす
+     * - 'top': 上から順に探して最初に置けたレーン
+     * @param {number} newSpeedPixelsPerMillis - 新コメントの速度
+     * @param {number} currentTimeMillis - 現在時刻
+     * @returns {number} レーン番号 (置けるレーンが無ければ -1)
+     */
+    function chooseLaneIndex(newSpeedPixelsPerMillis, currentTimeMillis) {
+        if (currentSettings.laneMode === 'spread') {
+            return chooseSpreadLaneIndex(newSpeedPixelsPerMillis, currentTimeMillis);
+        }
+        const firstLaneIndexToTry = currentSettings.laneMode === 'sequential' && laneStates.length > 0
+            ? sequentialNextLaneIndex % laneStates.length
+            : 0;
+        for (let laneOffset = 0; laneOffset < laneStates.length; laneOffset++) {
+            const candidateLaneIndex = (firstLaneIndexToTry + laneOffset) % laneStates.length;
+            if (canPlaceCommentOnLane(laneStates[candidateLaneIndex], newSpeedPixelsPerMillis, currentTimeMillis)) {
+                return candidateLaneIndex;
+            }
+        }
+        return -1;
+    }
+
+    /**
      * 「重ねて流す」用のレーン選び。直前コメントの尻尾が一番左にある
      * (= 一番流れ進んでいる) レーンを返す。直前コメントが無いレーンは
      * 最優先で返す。レーン自体が1つも無ければ -1。
@@ -699,12 +731,15 @@
         const speedPixelsPerMillis = (viewportWidthPixels + textWidthPixels) / durationMillis;
         const currentTimeMillis = performance.now();
 
-        let chosenLaneIndex = chooseSpreadLaneIndex(speedPixelsPerMillis, currentTimeMillis);
+        let chosenLaneIndex = chooseLaneIndex(speedPixelsPerMillis, currentTimeMillis);
         if (chosenLaneIndex === -1 && allowOverlap) {
             chosenLaneIndex = chooseOverlapLaneIndex(currentTimeMillis);
         }
         if (chosenLaneIndex === -1) {
             return false;
+        }
+        if (currentSettings.laneMode === 'sequential') {
+            sequentialNextLaneIndex = (chosenLaneIndex + 1) % laneStates.length;
         }
 
         const commentElement = document.createElement('div');
@@ -1327,6 +1362,16 @@
                 currentSettings.maxCommentsOnScreen = value;
                 saveSettings();
             }, (value) => `${value}件`)));
+        settingsPanelElement.appendChild(createSettingsRow('レーン配置モード',
+            createSelectInput([
+                { value: 'spread', label: '均等にばらける' },
+                { value: 'sequential', label: '上から順番' },
+                { value: 'top', label: '上から優先' },
+            ], currentSettings.laneMode, (value) => {
+                currentSettings.laneMode = (value === 'sequential' || value === 'top') ? value : 'spread';
+                sequentialNextLaneIndex = 0;
+                saveSettings();
+            })));
         settingsPanelElement.appendChild(createSettingsRow('レーンが埋まっているとき',
             createSelectInput([
                 { value: 'drop', label: '捨てる' },

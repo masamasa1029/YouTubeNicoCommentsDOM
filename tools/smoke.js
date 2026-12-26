@@ -1,6 +1,6 @@
 /**
  * YouTubeNicoCommentsDOM のスモークテスト (Node 上でスタブ環境を組んで実行する)。
- * 使い方: node tools/smoke.js [スクリプトへのパス]
+ * 使い方: node tools/smoke.js [スクリプトへのパス] [laneMode: spread|sequential|top]
  * 検証内容:
  *  - オーバーレイの箱がプレイヤーへ付く
  *  - チャット取り込み → DOM要素生成 → WAAPI アニメーション登録 (右端→左端, 5秒) まで流れる
@@ -13,6 +13,7 @@ const fs = require('fs');
 const vm = require('vm');
 
 const scriptPath = process.argv[2] || require('path').join(__dirname, '..', 'youtube-nico-comments-dom.user.js');
+const laneMode = process.argv[3] || 'spread';
 const source = fs.readFileSync(scriptPath, 'utf8');
 
 let nowMillis = 1000;
@@ -127,7 +128,7 @@ const sandbox = {
     MutationObserver: FakeMutationObserver,
     ResizeObserver: class { constructor(cb) { this.cb = cb; resizeObservers.push(this); } observe() {} disconnect() {} },
     localStorage: { _data: {}, getItem(k) { return this._data[k] || null; }, setItem(k, v) { this._data[k] = v; }, removeItem(k) { delete this._data[k]; } },
-    GM_getValue: () => undefined,
+    GM_getValue: () => JSON.stringify({ laneMode }),
     GM_setValue: () => {},
     GM_registerMenuCommand: () => {},
     setInterval: (cb) => { intervalCallbacks.push(cb); return intervalCallbacks.length; },
@@ -209,6 +210,21 @@ animation.onfinish();
 if (overlayContainer.children.length !== 0) throw new Error('終了したコメント要素が残っている');
 console.log('アニメーション終了での要素除去: OK');
 
+// レーン配置モード: 間隔を空けた2件目は、sequential だけ一つ下のレーンへ進む
+nowMillis = 9000;
+chatObserver.callback([{ addedNodes: [createMessageElement('m1b', '間隔の後のコメント')] }]);
+if (overlayContainer.children.length !== 1) throw new Error('間隔の後のコメントが流れていない');
+const secondCommentTopPixels = parseFloat(overlayContainer.children[0].style.top);
+if (laneMode === 'sequential') {
+    if (!(secondCommentTopPixels > topPixels)) {
+        throw new Error(`sequential で一つ下のレーンへ進んでいない: ${secondCommentTopPixels}`);
+    }
+} else if (secondCommentTopPixels !== topPixels) {
+    throw new Error(`${laneMode} で一番上のレーンへ戻っていない: ${secondCommentTopPixels}`);
+}
+overlayContainer.children[0].lastAnimation.onfinish();
+console.log(`レーン配置モード (${laneMode}): OK`);
+
 // 混雑時の間引き: 長文を一度に大量投入すると、レーン不足で全件は流れないはず
 nowMillis = 20000;
 const burstNodes = [];
@@ -220,20 +236,28 @@ console.log(`バースト40件投入 → 表示 ${overlayContainer.children.leng
 if (overlayContainer.children.length === 0) throw new Error('バースト時に1件も流れていない');
 if (overlayContainer.children.length >= 40) throw new Error('間引きが起きていない (全件流れてしまっている)');
 
-// 均等分布: 空きレーンは上から順に使い、間が空いたら一番下まで行かず上へ戻る
+// レーン配置: spread/top は上から順に使い、sequential は続きから進んで上へ回る
 const burstTopPixels = overlayContainer.children.map((child) => parseFloat(child.style.top));
-for (let index = 1; index < burstTopPixels.length; index++) {
-    if (!(burstTopPixels[index] > burstTopPixels[index - 1])) {
-        throw new Error(`均等分布で上から順にレーンを使っていない: ${JSON.stringify(burstTopPixels)}`);
+if (laneMode === 'sequential') {
+    const uniqueTopPixels = new Set(burstTopPixels);
+    const hasWrapToTop = burstTopPixels.some((value, index) => index > 0 && value < burstTopPixels[index - 1]);
+    if (uniqueTopPixels.size !== burstTopPixels.length || !(burstTopPixels[0] > topPixels) || !hasWrapToTop) {
+        throw new Error(`sequential で続きのレーンから進んで上へ回っていない: ${JSON.stringify(burstTopPixels)}`);
+    }
+} else {
+    for (let index = 1; index < burstTopPixels.length; index++) {
+        if (!(burstTopPixels[index] > burstTopPixels[index - 1])) {
+            throw new Error(`${laneMode} で上から順にレーンを使っていない: ${JSON.stringify(burstTopPixels)}`);
+        }
     }
 }
 nowMillis = 24000;
 chatObserver.callback([{ addedNodes: [createMessageElement('after-gap', '間隔の後のコメント')] }]);
 const afterGapComment = overlayContainer.children[overlayContainer.children.length - 1];
 if (!afterGapComment || parseFloat(afterGapComment.style.top) !== burstTopPixels[0]) {
-    throw new Error(`間隔の後に上へ戻っていない: ${afterGapComment && afterGapComment.style.top}`);
+    throw new Error(`間隔の後のレーンが想定と違う: ${afterGapComment && afterGapComment.style.top}`);
 }
-console.log('均等分布 (上から順→間隔後に上へ戻る): OK');
+console.log(`レーン配置 (${laneMode} のバーストと間隔後): OK`);
 
 // 設定パネル: Alt+Shift+N で開き、スライダー横に現在値が表示されるか
 for (const handler of documentEventHandlers['keydown'] || []) {
