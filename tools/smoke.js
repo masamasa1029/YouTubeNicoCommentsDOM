@@ -220,6 +220,21 @@ console.log(`バースト40件投入 → 表示 ${overlayContainer.children.leng
 if (overlayContainer.children.length === 0) throw new Error('バースト時に1件も流れていない');
 if (overlayContainer.children.length >= 40) throw new Error('間引きが起きていない (全件流れてしまっている)');
 
+// 均等分布: 空きレーンは上から順に使い、間が空いたら一番下まで行かず上へ戻る
+const burstTopPixels = overlayContainer.children.map((child) => parseFloat(child.style.top));
+for (let index = 1; index < burstTopPixels.length; index++) {
+    if (!(burstTopPixels[index] > burstTopPixels[index - 1])) {
+        throw new Error(`均等分布で上から順にレーンを使っていない: ${JSON.stringify(burstTopPixels)}`);
+    }
+}
+nowMillis = 24000;
+chatObserver.callback([{ addedNodes: [createMessageElement('after-gap', '間隔の後のコメント')] }]);
+const afterGapComment = overlayContainer.children[overlayContainer.children.length - 1];
+if (!afterGapComment || parseFloat(afterGapComment.style.top) !== burstTopPixels[0]) {
+    throw new Error(`間隔の後に上へ戻っていない: ${afterGapComment && afterGapComment.style.top}`);
+}
+console.log('均等分布 (上から順→間隔後に上へ戻る): OK');
+
 // 設定パネル: Alt+Shift+N で開き、スライダー横に現在値が表示されるか
 for (const handler of documentEventHandlers['keydown'] || []) {
     handler({ altKey: true, shiftKey: true, code: 'KeyN' });

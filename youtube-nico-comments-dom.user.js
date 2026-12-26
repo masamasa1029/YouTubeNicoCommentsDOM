@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Live ニコニコ風コメント (DOM版)
 // @namespace    masa.youtube.nico-comments-dom
-// @version      1.0.9
+// @version      1.0.10
 // @description  YouTubeライブのチャットをニコニコ動画風に動画上へ流します。DOM要素+Web Animations APIでコンポジタスレッドに移動を任せ、ページが重くても滑らかに流れる設計です。
 // @author       masamasa1029
 // @match        https://www.youtube.com/*
@@ -531,6 +531,47 @@
     }
 
     /**
+     * 直前コメントの尻尾のX座標を返す。直前コメントが無ければ
+     * 最も空いているものとして -Infinity を返す。
+     * @param {object|null} previousRecord - レーンの直前コメント記録
+     * @param {number} currentTimeMillis - 現在時刻
+     * @returns {number} 尻尾のX座標
+     */
+    function previousTailPositionX(previousRecord, currentTimeMillis) {
+        if (!previousRecord) {
+            return -Infinity;
+        }
+        const previousElapsedMillis = currentTimeMillis - previousRecord.startTimeMillis;
+        return viewportWidthPixels - previousElapsedMillis * previousRecord.speedPixelsPerMillis + previousRecord.textWidthPixels;
+    }
+
+    /**
+     * 通常配置のレーン選び。置けるレーンの中で、直前コメントの尻尾が
+     * 一番左にある (= 最も空いている) レーンを返す。同点なら上を優先する。
+     * コメントが続く間は空きレーンを上から使って画面全体へ広がり、
+     * 間が空くと上のレーンが先に空くため、一番下まで行かず上へ戻る。
+     * @param {number} newSpeedPixelsPerMillis - 新コメントの速度
+     * @param {number} currentTimeMillis - 現在時刻
+     * @returns {number} レーン番号 (置けるレーンが無ければ -1)
+     */
+    function chooseSpreadLaneIndex(newSpeedPixelsPerMillis, currentTimeMillis) {
+        let chosenLaneIndex = -1;
+        let smallestTailPositionX = Infinity;
+        for (let laneIndex = 0; laneIndex < laneStates.length; laneIndex++) {
+            const laneState = laneStates[laneIndex];
+            if (!canPlaceCommentOnLane(laneState, newSpeedPixelsPerMillis, currentTimeMillis)) {
+                continue;
+            }
+            const tailPositionX = previousTailPositionX(laneState.lastSpawnedRecord, currentTimeMillis);
+            if (tailPositionX < smallestTailPositionX) {
+                smallestTailPositionX = tailPositionX;
+                chosenLaneIndex = laneIndex;
+            }
+        }
+        return chosenLaneIndex;
+    }
+
+    /**
      * 「重ねて流す」用のレーン選び。直前コメントの尻尾が一番左にある
      * (= 一番流れ進んでいる) レーンを返す。直前コメントが無いレーンは
      * 最優先で返す。レーン自体が1つも無ければ -1。
@@ -541,14 +582,9 @@
         let chosenLaneIndex = -1;
         let smallestTailPositionX = Infinity;
         for (let laneIndex = 0; laneIndex < laneStates.length; laneIndex++) {
-            const previousRecord = laneStates[laneIndex].lastSpawnedRecord;
-            if (!previousRecord) {
-                return laneIndex;
-            }
-            const previousElapsedMillis = currentTimeMillis - previousRecord.startTimeMillis;
-            const previousTailPositionX = viewportWidthPixels - previousElapsedMillis * previousRecord.speedPixelsPerMillis + previousRecord.textWidthPixels;
-            if (previousTailPositionX < smallestTailPositionX) {
-                smallestTailPositionX = previousTailPositionX;
+            const tailPositionX = previousTailPositionX(laneStates[laneIndex].lastSpawnedRecord, currentTimeMillis);
+            if (tailPositionX < smallestTailPositionX) {
+                smallestTailPositionX = tailPositionX;
                 chosenLaneIndex = laneIndex;
             }
         }
@@ -663,16 +699,7 @@
         const speedPixelsPerMillis = (viewportWidthPixels + textWidthPixels) / durationMillis;
         const currentTimeMillis = performance.now();
 
-        // レーン探しはランダムな位置から始めて、特定のレーンへの偏りを防ぐ
-        const firstLaneIndexToTry = Math.floor(Math.random() * laneStates.length);
-        let chosenLaneIndex = -1;
-        for (let laneOffset = 0; laneOffset < laneStates.length; laneOffset++) {
-            const candidateLaneIndex = (firstLaneIndexToTry + laneOffset) % laneStates.length;
-            if (canPlaceCommentOnLane(laneStates[candidateLaneIndex], speedPixelsPerMillis, currentTimeMillis)) {
-                chosenLaneIndex = candidateLaneIndex;
-                break;
-            }
-        }
+        let chosenLaneIndex = chooseSpreadLaneIndex(speedPixelsPerMillis, currentTimeMillis);
         if (chosenLaneIndex === -1 && allowOverlap) {
             chosenLaneIndex = chooseOverlapLaneIndex(currentTimeMillis);
         }
